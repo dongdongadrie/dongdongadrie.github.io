@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>야간선물</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.4.3/echarts.min.js"></script>
+<style>
+  /* 마켓맵(index.html)과 같은 색. 2026-11-27 노션 마켓맵 아래 임베드용 */
+  :root { --bg:#111418; --panel:#1a1f26; --text:#e6e8eb; --muted:#8b939e; --line:#2a313a; --accent:#3b82f6;
+          --up:#22c55e; --down:#ef4444; --flat:#8b939e; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--text);
+    font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:4px 8px; border-bottom:1px solid var(--line); }
+  .grp { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .grp button { background:none; border:0; color:var(--muted); padding:3px 9px; font-size:12px; cursor:pointer; font-family:inherit; }
+  .grp button.on { background:var(--accent); color:#fff; }
+  .meta { margin-left:auto; font-size:11px; color:var(--muted); text-align:right; }
+  #quote { display:flex; align-items:baseline; gap:10px; padding:6px 12px 0; flex-wrap:wrap; }
+  #name { font-size:13px; color:var(--muted); }
+  #price { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:-0.01em; }
+  #chg { font-size:14px; font-weight:600; font-variant-numeric:tabular-nums; }
+  #ref { font-size:11px; color:var(--muted); }
+  #chart { position:absolute; left:0; right:0; bottom:0; }
+  .up { color:var(--up); } .down { color:var(--down); } .flat { color:var(--flat); }
+</style>
+</head>
+<body>
+<header>
+  <div class="grp" id="mode">
+    <button data-v="auto" class="on">자동</button>
+    <button data-v="k200">코스피200 야간</button>
+    <button data-v="es">S&amp;P500 선물</button>
+    <button data-v="nq">나스닥100 선물</button>
+  </div>
+  <div class="meta" id="meta">불러오는 중</div>
+</header>
+<div id="quote">
+  <span id="name"></span>
+  <span id="price">-</span>
+  <span id="chg"></span>
+  <span id="ref"></span>
+</div>
+<div id="chart"></div>
+<script>
+// 데이터: market-map-quotes 중계(/fut) → TradingView 1분봉. 코스피200 선물 20분, CME 10분 지연.
+// '자동'은 한국 시각 18:00~06:00(코스피200 야간장, 미국 프리장~정규장)에는 코스피200 야간선물,
+// 그 밖의 시간에는 S&P500 선물을 보여 준다.
+const P = new URLSearchParams(location.search);
+const API = P.get("api") || "https://market-map-quotes.dongdongadrie.workers.dev";
+const SYM = {
+  k200: { sym: "KRX:K2I1!", name: "코스피200 선물", delay: 20, digits: 2 },
+  es:   { sym: "CME_MINI:ES1!", name: "S&P500 선물 (E-mini)", delay: 10, digits: 2 },
+  nq:   { sym: "CME_MINI:NQ1!", name: "나스닥100 선물 (E-mini)", delay: 10, digits: 2 },
+};
+const GAP = 30 * 60;          // 30분 넘게 비면 세션이 끊긴 것으로 본다
+const REFRESH = 30 * 1000;
+let mode = P.get("m") || "auto";
+const UP = "#22c55e", DOWN = "#ef4444";
+const chart = echarts.init(document.getElementById("chart"), null, { renderer: "canvas" });
+
+function kstNow() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", hour: "numeric",
+    weekday: "short", hourCycle: "h23" }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  return { h: Number(p.hour), wd: p.weekday };
+}
+function autoKey() {
+  const { h, wd } = kstNow();
+  const evening = h >= 18 && ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(wd);
+  const dawn = h < 6 && ["Tue", "Wed", "Thu", "Fri", "Sat"].includes(wd);
+  return evening || dawn ? "k200" : "es";
+}
+const fmtT = (t) => new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(t));
+const fmtN = (v, d) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+function session(bars) {
+  // 마지막으로 30분 넘게 끊긴 곳 다음부터가 지금 세션, 끊기기 직전 종가가 기준가
+  let s = 0;
+  for (let i = bars.length - 1; i > 0; i--) if (bars[i][0] - bars[i - 1][0] > GAP) { s = i; break; }
+  return { bars: bars.slice(s), ref: s > 0 ? bars[s - 1][1] : bars[0][1] };
+}
+function sessionLabel(key, startSec) {
+  if (key !== "k200") return { label: "전 세션 종가", span: 23 * 3600 };
+  const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", hour: "numeric", hourCycle: "h23" }).format(new Date(startSec * 1000)));
+  return h >= 17 ? { label: "주간 종가", span: 12 * 3600, title: "야간장 18:00~06:00" }
+                 : { label: "전일 야간 종가", span: 7 * 3600, title: "주간장 08:45~15:45" };
+}
+
+async function load() {
+  const key = mode === "auto" ? autoKey() : mode;
+  const cfg = SYM[key];
+  document.querySelectorAll("#mode button").forEach(b => b.classList.toggle("on", b.dataset.v === mode));
+  let j;
+  try {
+    const r = await fetch(`${API}/fut?sym=${encodeURIComponent(cfg.sym)}`);
+    if (!r.ok) throw new Error(r.status);
+    j = await r.json();
+  } catch (e) {
+    document.getElementById("meta").textContent = "시세를 받지 못함, 30초 뒤 다시 시도";
+    return;
+  }
+  if (!j.bars || !j.bars.length) return;
+  const { bars, ref } = session(j.bars);
+  const info = sessionLabel(key, bars[0][0]);
+  const last = bars[bars.length - 1][1];
+  const diff = last - ref, pct = diff / ref * 100;
+  const cls = diff > 0 ? "up" : diff < 0 ? "down" : "flat";
+  const col = getComputedStyle(document.documentElement).getPropertyValue("--" + cls).trim();
+  const sign = diff > 0 ? "+" : "";
+  document.getElementById("name").textContent = cfg.name + (info.title ? ` · ${info.title}` : "");
+  const pe = document.getElementById("price");
+  pe.textContent = fmtN(last, cfg.digits); pe.className = cls;
+  const ce = document.getElementById("chg");
+  ce.textContent = `${sign}${fmtN(diff, cfg.digits)} (${sign}${pct.toFixed(2)}%)`; ce.className = cls;
+  document.getElementById("ref").textContent = `${info.label} ${fmtN(ref, cfg.digits)}`;
+  document.getElementById("meta").textContent = `${cfg.delay}분 지연 · 마지막 체결 ${fmtT(bars[bars.length - 1][0] * 1000)}`;
+  layout();
+
+  const t0 = bars[0][0] * 1000;
+  const lo = Math.min(ref, ...bars.map(b => b[1])), hi = Math.max(ref, ...bars.map(b => b[1]));
+  const pad = Math.max((hi - lo) * 0.08, ref * 0.0005);
+  chart.setOption({
+    animation: false,
+    grid: { left: 10, right: 58, top: 10, bottom: 24 },
+    xAxis: { type: "time", min: t0, max: t0 + info.span * 1000,
+      axisLine: { lineStyle: { color: "#2a313a" } }, splitLine: { show: false },
+      axisLabel: { color: "#8b939e", fontSize: 10, formatter: (v) => fmtT(v), hideOverlap: true } },
+    yAxis: { type: "value", position: "right", scale: true, min: lo - pad, max: hi + pad,
+      splitLine: { lineStyle: { color: "#20262e" } },
+      axisLabel: { color: "#8b939e", fontSize: 10, showMinLabel: false, showMaxLabel: false, formatter: (v) => fmtN(v, cfg.digits) } },
+    tooltip: { trigger: "axis", backgroundColor: "#1a1f26", borderColor: "#2a313a", textStyle: { color: "#e6e8eb", fontSize: 11 },
+      formatter: (ps) => { const p = ps.find(x => x.seriesIndex === 0) || ps[0]; const v = p.value[1]; const d = v - ref;
+        return `${fmtT(p.value[0])}<br><b>${fmtN(v, cfg.digits)}</b> (${d > 0 ? "+" : ""}${(d / ref * 100).toFixed(2)}%)`; } },
+    // 기준가 위는 초록, 아래는 빨강(마켓맵과 같은 미국식 색). 위아래를 따로 잘라 기준선에서 칠한다
+    series: [{
+      type: "line", showSymbol: false, data: bars.map(b => [b[0] * 1000, b[1]]),
+      lineStyle: { width: 1.6, color: "#c9ced6" }, z: 3,
+      markLine: { symbol: "none", silent: true, data: [{ yAxis: ref }],
+        lineStyle: { color: "#8b939e", type: "dashed", width: 1 },
+        label: { position: "insideStartTop", color: "#8b939e", fontSize: 10, formatter: info.label } },
+      markPoint: { symbol: "circle", symbolSize: 7, data: [{ coord: [bars[bars.length - 1][0] * 1000, last] }],
+        itemStyle: { color: col }, label: { show: false } },
+    },
+    { type: "line", showSymbol: false, silent: true, z: 2, data: bars.map(b => [b[0] * 1000, Math.max(b[1], ref)]),
+      lineStyle: { width: 0 }, areaStyle: { origin: ref, color: UP, opacity: 0.22 } },
+    { type: "line", showSymbol: false, silent: true, z: 2, data: bars.map(b => [b[0] * 1000, Math.min(b[1], ref)]),
+      lineStyle: { width: 0 }, areaStyle: { origin: ref, color: DOWN, opacity: 0.22 } }],
+  }, true);
+}
+
+function layout() {
+  const top = document.querySelector("header").offsetHeight + document.getElementById("quote").offsetHeight;
+  document.getElementById("chart").style.top = top + "px";
+  chart.resize();
+}
+document.querySelectorAll("#mode button").forEach(b => b.addEventListener("click", () => { mode = b.dataset.v; load(); }));
+window.addEventListener("resize", layout);
+layout();
+load();
+setInterval(load, REFRESH);
+</script>
+</body>
+</html>
