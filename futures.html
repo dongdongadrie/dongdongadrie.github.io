@@ -30,7 +30,7 @@
 <header>
   <div class="grp" id="mode">
     <button data-v="auto" class="on">자동</button>
-    <button data-v="k200">코스피200 야간</button>
+    <button data-v="k200">코스피200 선물</button>
     <button data-v="es">S&amp;P500 선물</button>
     <button data-v="nq">나스닥100 선물</button>
   </div>
@@ -44,7 +44,8 @@
 </div>
 <div id="chart"></div>
 <script>
-// 데이터: market-map-quotes 중계(/fut) → TradingView 1분봉. 코스피200 선물 20분, CME 10분 지연.
+// 데이터: 코스피200 은 중계 /kisfut(한국투자증권 KIS, 실시간), 안 되면 /fut(TradingView 20분 지연).
+// 미국 선물은 /fut(TradingView, CME 10분 지연). KIS 로 CME 를 받으려면 해외선물 CME 시세 신청이 따로 필요하다.
 // '자동'은 한국 시각 18:00~06:00(코스피200 야간장, 미국 프리장~정규장)에는 코스피200 야간선물,
 // 그 밖의 시간에는 S&P500 선물을 보여 준다.
 const P = new URLSearchParams(location.search);
@@ -72,7 +73,8 @@ function autoKey() {
   return evening || dawn ? "k200" : "es";
 }
 const fmtT = (t) => new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(t));
-const fmtN = (v, d) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmtD = (t) => new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" }).format(new Date(t));
+const fmtN =(v, d) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 
 function session(bars) {
   // 마지막으로 30분 넘게 끊긴 곳 다음부터가 지금 세션, 끊기기 직전 종가가 기준가
@@ -87,22 +89,58 @@ function sessionLabel(key, startSec) {
                  : { label: "전일 야간 종가", span: 7 * 3600, title: "주간장 08:45~15:45" };
 }
 
+// 코스피200 은 한국투자증권 KIS(2026-11-28부터 실시간, 3초 갱신). 평일 08:45~18:00 은 주간장, 그 밖은 야간장
+function k200Mk() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", hour: "numeric", minute: "numeric",
+    weekday: "short", hourCycle: "h23" }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  const hm = Number(p.hour) * 100 + Number(p.minute);
+  return ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(p.weekday) && hm >= 845 && hm < 1800 ? "F" : "CM";
+}
+function kstTime(date, hhmm) {   // "20261127", "1800" → ms
+  return Date.UTC(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8), +hhmm.slice(0, 2) - 9, +hhmm.slice(2));
+}
+let live = false;
+
 async function load() {
   const key = mode === "auto" ? autoKey() : mode;
   const cfg = SYM[key];
   document.querySelectorAll("#mode button").forEach(b => b.classList.toggle("on", b.dataset.v === mode));
-  let j;
-  try {
-    const r = await fetch(`${API}/fut?sym=${encodeURIComponent(cfg.sym)}`);
-    if (!r.ok) throw new Error(r.status);
-    j = await r.json();
-  } catch (e) {
-    document.getElementById("meta").textContent = "시세를 받지 못함, 30초 뒤 다시 시도";
-    return;
+  let j, kis = null;
+  if (key === "k200") {
+    try {
+      const mk = k200Mk();
+      const r = await fetch(`${API}/kisfut?mk=${mk}`);
+      if (!r.ok) throw new Error(r.status);
+      j = await r.json();
+      if (!j.bars || !j.bars.length) throw new Error("empty");
+      const night = mk === "CM";
+      kis = { night, t0: kstTime(j.date, night ? "1800" : "0845") };
+    } catch (e) { j = null; kis = null; }   // KIS 가 안 되면 TradingView 20분 지연으로
+  }
+  if (!j) {
+    try {
+      const r = await fetch(`${API}/fut?sym=${encodeURIComponent(cfg.sym)}`);
+      if (!r.ok) throw new Error(r.status);
+      j = await r.json();
+    } catch (e) {
+      document.getElementById("meta").textContent = "시세를 받지 못함, 30초 뒤 다시 시도";
+      live = false;
+      return;
+    }
   }
   if (!j.bars || !j.bars.length) return;
-  const { bars, ref } = session(j.bars);
-  const info = sessionLabel(key, bars[0][0]);
+  let bars, ref, info;
+  if (kis) {
+    bars = j.bars;
+    ref = j.ref || bars[0][1];
+    info = kis.night ? { label: "주간 종가", span: 12 * 3600, title: "야간장 18:00~06:00" }
+                     : { label: "전일 종가", span: 7 * 3600, title: "주간장 08:45~15:45" };
+    live = !!j.live;
+  } else {
+    ({ bars, ref } = session(j.bars));
+    info = sessionLabel(key, bars[0][0]);
+    live = false;
+  }
   const last = bars[bars.length - 1][1];
   const diff = last - ref, pct = diff / ref * 100;
   const cls = diff > 0 ? "up" : diff < 0 ? "down" : "flat";
@@ -114,10 +152,13 @@ async function load() {
   const ce = document.getElementById("chg");
   ce.textContent = `${sign}${fmtN(diff, cfg.digits)} (${sign}${pct.toFixed(2)}%)`; ce.className = cls;
   document.getElementById("ref").textContent = `${info.label} ${fmtN(ref, cfg.digits)}`;
-  document.getElementById("meta").textContent = `${cfg.delay}분 지연 · 마지막 체결 ${fmtT(bars[bars.length - 1][0] * 1000)}`;
+  const lastT = fmtT(bars[bars.length - 1][0] * 1000);
+  document.getElementById("meta").textContent = kis
+    ? (live ? `실시간 (한국투자증권) · 마지막 체결 ${lastT}` : `장 마감 · 마지막 체결 ${fmtD(bars[bars.length - 1][0] * 1000)} ${lastT}`)
+    : `${cfg.delay}분 지연 · 마지막 체결 ${lastT}`;
   layout();
 
-  const t0 = bars[0][0] * 1000;
+  const t0 = kis ? kis.t0 : bars[0][0] * 1000;
   const lo = Math.min(ref, ...bars.map(b => b[1])), hi = Math.max(ref, ...bars.map(b => b[1]));
   const pad = Math.max((hi - lo) * 0.08, ref * 0.0005);
   chart.setOption({
@@ -157,8 +198,9 @@ function layout() {
 document.querySelectorAll("#mode button").forEach(b => b.addEventListener("click", () => { mode = b.dataset.v; load(); }));
 window.addEventListener("resize", layout);
 layout();
-load();
-setInterval(load, REFRESH);
+// 코스피200 장중(KIS 실시간)이면 3초, 그 밖에는 30초마다
+async function tick() { await load(); setTimeout(tick, live ? 3000 : REFRESH); }
+tick();
 </script>
 </body>
 </html>
