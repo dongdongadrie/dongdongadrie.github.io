@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>가계부 차트</title>
+<style>
+  :root { --bg:#ffffff; --ink:#37352f; --sub:#8a8a8a; --line:#e6e6e4; --hi:#d64541; --btn:#f1f1ef; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#191919; --ink:#e6e6e4; --sub:#9b9b9b; --line:#2f2f2f; --btn:#2a2a2a; }
+  }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font-family:"Malgun Gothic","Apple SD Gothic Neo",-apple-system,sans-serif; overflow:hidden; }
+  .bar { display:flex; align-items:center; gap:8px; padding:8px 12px; font-size:13px; flex-wrap:wrap; }
+  .bar b { font-size:15px; }
+  button, select { font:inherit; color:var(--ink); background:var(--btn); border:1px solid var(--line);
+    border-radius:6px; padding:3px 9px; cursor:pointer; }
+  .sp { flex:1; }
+  .sub { color:var(--sub); font-size:12px; }
+  #wrap { display:flex; height:calc(100% - 44px); }
+  #pie { flex:0 0 44%; min-width:300px; }
+  #trend { flex:1; min-width:0; }
+  @media (max-width: 760px) {
+    html, body { overflow:auto; }
+    #wrap { flex-direction:column; height:auto; }
+    #pie, #trend { flex:none; height:340px; min-width:0; }
+  }
+  #msg { padding:40px 16px; color:var(--sub); font-size:14px; display:none; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="prev" aria-label="이전 달">◀</button>
+  <select id="month" aria-label="달 선택"></select>
+  <button id="next" aria-label="다음 달">▶</button>
+  <b id="total"></b>
+  <span class="sp"></span>
+  <span id="sel" class="sub"></span>
+  <button id="all" style="display:none">전체 지출로</button>
+  <span id="upd" class="sub"></span>
+</div>
+<div id="wrap"><div id="pie"></div><div id="trend"></div></div>
+<div id="msg"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.4.3/echarts.min.js"></script>
+<script>
+const HI = "#d64541";
+const GREYS = ["#6b6b6b", "#8c8c8c", "#a8a8a8", "#c2c2c2", "#d6d6d6", "#e4e4e4"];
+const $ = id => document.getElementById(id);
+const won = v => Math.round(v).toLocaleString("ko-KR") + "원";
+const man = v => (v / 10000).toLocaleString("ko-KR", { maximumFractionDigits: 0 }) + "만";
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+function fail(t) {
+  $("wrap").style.display = "none";
+  $("msg").style.display = "block";
+  $("msg").textContent = t;
+}
+
+async function load() {
+  const k = new URLSearchParams(location.hash.slice(1)).get("k");
+  if (!k) return fail("열쇠가 없는 주소라 볼 수 없음. 노션 가계부 페이지의 임베드로 열어야 함");
+  const raw = Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((k.length + 3) % 4)), c => c.charCodeAt(0));
+  const blob = await (await fetch("data.json?t=" + Date.now(), { cache: "no-store" })).json();
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  try {
+    const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(blob.iv) }, key, b64(blob.ct));
+    return JSON.parse(new TextDecoder().decode(pt));
+  } catch (e) {
+    fail("열쇠가 맞지 않아 풀 수 없음");
+    return null;
+  }
+}
+
+load().then(D => {
+  if (!D) return;
+  const months = D.months.filter(x => Object.keys(x.cats).length);
+  const sum = x => Object.values(x.cats).reduce((a, b) => a + b, 0);
+  $("upd").textContent = "갱신 " + D.updated;
+  months.forEach((x, i) => $("month").add(new Option(x.m, i)));
+  let cur = months.length - 1, cat = null;
+  const pie = echarts.init($("pie")), trend = echarts.init($("trend"));
+
+  function drawPie() {
+    const x = months[cur], tot = sum(x);
+    const pos = Object.entries(x.cats).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const whole = pos.reduce((a, [, v]) => a + v, 0);
+    $("month").value = cur;
+    $("total").textContent = x.m + " 지출 " + won(tot);
+    pie.setOption({
+      tooltip: { trigger: "item", formatter: p => `${p.name}<br>${won(p.value)} (${p.percent.toFixed(1)}%)` },
+      series: [{
+        type: "pie", radius: ["36%", "58%"], center: ["50%", "54%"], startAngle: 90, clockwise: true,
+        avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
+        label: { color: css("--ink"), fontSize: 12, overflow: "break", lineHeight: 16, alignTo: "edge", edgeDistance: 8,
+          formatter: p => p.value / whole >= 0.04 ? `${p.name}\n${p.percent.toFixed(0)}%` : "" },
+        labelLine: { length: 10, length2: 14, lineStyle: { color: css("--sub") } },
+        labelLayout: { hideOverlap: true },
+        emphasis: { scale: true, scaleSize: 6 },
+        data: pos.map(([n, v], i) => ({ name: n, value: v,
+          itemStyle: { color: cat ? (n === cat ? HI : GREYS[Math.min(i, 5)]) : (i === 0 ? HI : GREYS[Math.min(i - 1, 5)]) } })),
+      }],
+      graphic: [{ type: "text", left: "center", top: "50.5%",
+        style: { text: man(tot) + " 원", fill: css("--ink"), font: "bold 17px 'Malgun Gothic'" } }],
+    }, true);
+  }
+
+  function drawTrend() {
+    const vals = months.map(x => cat ? (x.cats[cat] || 0) : sum(x));
+    $("sel").textContent = cat ? `'${cat}' 월별 추이` : "월별 전체 지출";
+    $("all").style.display = cat ? "" : "none";
+    const start = Math.max(0, months.length - 24);
+    trend.setOption({
+      grid: { left: 56, right: 16, top: 24, bottom: 56 },
+      tooltip: { trigger: "axis", axisPointer: { type: "shadow" },
+        formatter: ps => `${ps[0].name}<br>${cat || "전체"} ${won(ps[0].value)}` },
+      xAxis: { type: "category", data: months.map(x => x.m), axisLabel: { color: css("--sub") },
+        axisLine: { lineStyle: { color: css("--line") } } },
+      yAxis: { type: "value", axisLabel: { color: css("--sub"), formatter: v => man(v) },
+        splitLine: { lineStyle: { color: css("--line") } } },
+      dataZoom: [{ type: "inside", startValue: start }, { type: "slider", startValue: start, height: 16, bottom: 10,
+        textStyle: { color: css("--sub") }, borderColor: css("--line"),
+        fillerColor: "rgba(160,160,160,0.18)", handleStyle: { color: "#a8a8a8", borderColor: "#a8a8a8" },
+        moveHandleStyle: { color: "#a8a8a8" }, brushSelect: false,
+        dataBackground: { lineStyle: { color: "#a8a8a8" }, areaStyle: { color: "rgba(160,160,160,0.25)" } },
+        selectedDataBackground: { lineStyle: { color: "#8c8c8c" }, areaStyle: { color: "rgba(140,140,140,0.35)" } } }],
+      series: [{ type: "bar", barMaxWidth: 26,
+        data: vals.map((v, i) => ({ value: v, itemStyle: { color: i === cur ? HI : "#a8a8a8" } })) }],
+    }, true);
+  }
+
+  const draw = () => { drawPie(); drawTrend(); };
+  pie.on("click", p => { cat = cat === p.name ? null : p.name; draw(); });
+  trend.on("click", p => { cur = p.dataIndex; draw(); });
+  $("month").onchange = e => { cur = +e.target.value; draw(); };
+  $("prev").onclick = () => { if (cur > 0) { cur--; draw(); } };
+  $("next").onclick = () => { if (cur < months.length - 1) { cur++; draw(); } };
+  $("all").onclick = () => { cat = null; draw(); };
+  addEventListener("resize", () => { pie.resize(); trend.resize(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  draw();
+});
+</script>
+</body>
+</html>
