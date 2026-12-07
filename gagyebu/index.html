@@ -102,7 +102,7 @@ load().then(D => {
       tooltip: { trigger: "item", formatter: p => `${p.name}<br>${won(p.value)} (${p.percent.toFixed(1)}%)` +
         (rest[p.name] ? rest[p.name].map(([n, v]) => `<br>· ${n} ${won(v)}`).join("") : "") },
       series: [{
-        type: "pie", radius: ["34%", "54%"], center: ["50%", "56%"], startAngle: 90, clockwise: true,
+        type: "pie", radius: ["34%", "54%"], center: ["50%", "56%"], startAngle: 180, clockwise: true,
         avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
         label: { color: css("--ink"), fontSize: 12, lineHeight: 16, alignTo: "none", minMargin: 6,
           formatter: p => `${p.name}\n${p.percent < 1 ? "1% 미만" : p.percent.toFixed(p.percent < 5 ? 1 : 0) + "%"}` },
