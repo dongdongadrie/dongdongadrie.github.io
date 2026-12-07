@@ -95,7 +95,7 @@ load().then(D => {
         type: "pie", radius: ["36%", "58%"], center: ["50%", "54%"], startAngle: 90, clockwise: true,
         avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
         label: { color: css("--ink"), fontSize: 12, lineHeight: 16, alignTo: "none", minMargin: 6,
-          formatter: p => p.value / whole >= 0.04 ? `${p.name}\n${p.percent.toFixed(0)}%` : "" },
+          formatter: p => `${p.name}\n${p.percent < 1 ? "1% 미만" : p.percent.toFixed(p.percent < 5 ? 1 : 0) + "%"}` },
         labelLine: { length: 12, length2: 10, lineStyle: { color: css("--sub") } },
         labelLayout: { hideOverlap: true, moveOverlap: "shiftY" },
         emphasis: { scale: true, scaleSize: 6 },
