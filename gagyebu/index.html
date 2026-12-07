@@ -92,17 +92,17 @@ load().then(D => {
     pie.setOption({
       tooltip: { trigger: "item", formatter: p => `${p.name}<br>${won(p.value)} (${p.percent.toFixed(1)}%)` },
       series: [{
-        type: "pie", radius: ["36%", "58%"], center: ["50%", "54%"], startAngle: 90, clockwise: true,
+        type: "pie", radius: ["34%", "54%"], center: ["50%", "56%"], startAngle: 90, clockwise: true,
         avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
         label: { color: css("--ink"), fontSize: 12, lineHeight: 16, alignTo: "none", minMargin: 6,
           formatter: p => `${p.name}\n${p.percent < 1 ? "1% 미만" : p.percent.toFixed(p.percent < 5 ? 1 : 0) + "%"}` },
         labelLine: { length: 12, length2: 10, lineStyle: { color: css("--sub") } },
-        labelLayout: { hideOverlap: true, moveOverlap: "shiftY" },
+        labelLayout: { hideOverlap: false, moveOverlap: "shiftY" },
         emphasis: { scale: true, scaleSize: 6 },
         data: pos.map(([n, v], i) => ({ name: n, value: v,
           itemStyle: { color: cat ? (n === cat ? HI : GREYS[Math.min(i, 5)]) : (i === 0 ? HI : GREYS[Math.min(i - 1, 5)]) } })),
       }],
-      graphic: [{ type: "text", left: "center", top: "50.5%",
+      graphic: [{ type: "text", left: "center", top: "52.5%",
         style: { text: man(tot) + " 원", fill: css("--ink"), font: "bold 17px 'Malgun Gothic'" } }],
     }, true);
   }
