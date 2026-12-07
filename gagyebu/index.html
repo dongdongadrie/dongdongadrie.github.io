@@ -85,12 +85,22 @@ load().then(D => {
 
   function drawPie() {
     const x = months[cur], tot = sum(x);
-    const pos = Object.entries(x.cats).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    let pos = Object.entries(x.cats).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
     const whole = pos.reduce((a, [, v]) => a + v, 0);
+    // 1.5% 미만 분류가 둘 이상이면 '그 외 n개' 한 조각으로 묶음(선택한 분류는 빼지 않음)
+    const tiny = pos.filter(([n, v]) => v / whole < 0.015 && n !== cat);
+    const rest = {};
+    if (tiny.length >= 2) {
+      pos = pos.filter(p => !tiny.includes(p));
+      const nm = `그 외 ${tiny.length}개`;
+      pos.push([nm, tiny.reduce((a, [, v]) => a + v, 0)]);
+      rest[nm] = tiny;
+    }
     $("month").value = cur;
     $("total").textContent = x.m + " 지출 " + won(tot);
     pie.setOption({
-      tooltip: { trigger: "item", formatter: p => `${p.name}<br>${won(p.value)} (${p.percent.toFixed(1)}%)` },
+      tooltip: { trigger: "item", formatter: p => `${p.name}<br>${won(p.value)} (${p.percent.toFixed(1)}%)` +
+        (rest[p.name] ? rest[p.name].map(([n, v]) => `<br>· ${n} ${won(v)}`).join("") : "") },
       series: [{
         type: "pie", radius: ["34%", "54%"], center: ["50%", "56%"], startAngle: 90, clockwise: true,
         avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
@@ -132,7 +142,7 @@ load().then(D => {
   }
 
   const draw = () => { drawPie(); drawTrend(); };
-  pie.on("click", p => { cat = cat === p.name ? null : p.name; draw(); });
+  pie.on("click", p => { if (p.name.startsWith("그 외 ")) return; cat = cat === p.name ? null : p.name; draw(); });
   trend.on("click", p => { cur = p.dataIndex; draw(); });
   $("month").onchange = e => { cur = +e.target.value; draw(); };
   $("prev").onclick = () => { if (cur > 0) { cur--; draw(); } };
