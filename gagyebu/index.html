@@ -94,10 +94,10 @@ load().then(D => {
       series: [{
         type: "pie", radius: ["36%", "58%"], center: ["50%", "54%"], startAngle: 90, clockwise: true,
         avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
-        label: { color: css("--ink"), fontSize: 12, overflow: "break", lineHeight: 16, alignTo: "edge", edgeDistance: 8,
+        label: { color: css("--ink"), fontSize: 12, lineHeight: 16, alignTo: "none", minMargin: 6,
           formatter: p => p.value / whole >= 0.04 ? `${p.name}\n${p.percent.toFixed(0)}%` : "" },
-        labelLine: { length: 10, length2: 14, lineStyle: { color: css("--sub") } },
-        labelLayout: { hideOverlap: true },
+        labelLine: { length: 12, length2: 10, lineStyle: { color: css("--sub") } },
+        labelLayout: { hideOverlap: true, moveOverlap: "shiftY" },
         emphasis: { scale: true, scaleSize: 6 },
         data: pos.map(([n, v], i) => ({ name: n, value: v,
           itemStyle: { color: cat ? (n === cat ? HI : GREYS[Math.min(i, 5)]) : (i === 0 ? HI : GREYS[Math.min(i - 1, 5)]) } })),
