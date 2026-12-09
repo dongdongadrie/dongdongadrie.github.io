@@ -62,7 +62,7 @@ function tvMsg(m, p) {
   return `~m~${s.length}~m~${s}`;
 }
 
-async function tvBars(sym, n) {
+async function tvBars(sym, n, res = "1", session = "extended") {
   const resp = await fetch("https://data.tradingview.com/socket.io/websocket?type=chart", {
     headers: { Upgrade: "websocket", Origin: "https://www.tradingview.com", "User-Agent": "Mozilla/5.0" },
   });
@@ -102,9 +102,40 @@ async function tvBars(sym, n) {
     ws.addEventListener("error", () => done(new Error("ws error")));
     ws.send(tvMsg("set_auth_token", ["unauthorized_user_token"]));
     ws.send(tvMsg("chart_create_session", [cs, ""]));
-    ws.send(tvMsg("resolve_symbol", [cs, "sds_sym_1", `={"symbol":"${sym}","adjustment":"splits","session":"extended"}`]));
-    ws.send(tvMsg("create_series", [cs, "sds_1", "s1", "sds_sym_1", "1", n, ""]));
+    ws.send(tvMsg("resolve_symbol", [cs, "sds_sym_1", `={"symbol":"${sym}","adjustment":"splits","session":"${session}"}`]));
+    ws.send(tvMsg("create_series", [cs, "sds_1", "s1", "sds_sym_1", res, n, ""]));
   });
+}
+
+// GET /bars?sym=KRX:005930&tf=1D|1M|1Y  →  {"sym", "tf", "bars": [[unix초, 종가], ...]}
+// 2026-12-10 마켓맵 종목 화면용. 1D 는 5분봉(정규장), 1M 은 1시간봉, 1Y 는 일봉. 무료라 분봉은 한국 20분, 미국 15분 지연
+const BARS_TF = { "1D": ["5", 300, 60], "1M": ["60", 300, 300], "1Y": ["1D", 260, 1800] };
+async function stockBars(url, origin, ctx) {
+  const sym = url.searchParams.get("sym") || "";
+  const tf = url.searchParams.get("tf") || "1D";
+  if (!/^(KRX|NASDAQ|NYSE|AMEX):[A-Z0-9.\-]{1,12}$/.test(sym) || !BARS_TF[tf])
+    return new Response("bad sym/tf", { status: 400, headers: cors(origin) });
+  const [res, n, ttl] = BARS_TF[tf];
+  const cacheKey = new Request("https://cache.local/bars/" + encodeURIComponent(sym) + "/" + tf);
+  const cache = caches.default;
+  const hit = await cache.match(cacheKey);
+  if (hit) {
+    const r = new Response(hit.body, hit);
+    Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
+    return r;
+  }
+  let bars;
+  try { bars = await tvBars(sym, n, res, "regular"); } catch (e) {
+    return new Response("upstream " + e.message, { status: 502, headers: cors(origin) });
+  }
+  const body = JSON.stringify({ at: new Date().toISOString(), sym, tf, bars });
+  const resp = new Response(body, {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttl}` },
+  });
+  ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+  const r = new Response(body, resp);
+  Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
+  return r;
 }
 
 async function fut(url, origin, ctx) {
@@ -296,6 +327,7 @@ export default {
     if (origin && !ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
     if (url.pathname === "/us") return us(url, origin, ctx);
     if (url.pathname === "/fut") return fut(url, origin, ctx);
+    if (url.pathname === "/bars") return stockBars(url, origin, ctx);
     if (url.pathname === "/kisfut") return kisfut(url, env, origin, ctx);
     if (url.pathname !== "/kr") return new Response("not found", { status: 404, headers: cors(origin) });
 

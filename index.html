@@ -20,6 +20,18 @@
   .crumbs { position:absolute; top:34px; left:8px; font-size:11px; color:var(--muted); }
   .crumbs a { color:var(--text); cursor:pointer; text-decoration:underline; }
   #chart { position:absolute; top:50px; left:0; right:0; bottom:0; }
+  /* 종목 화면(2026-12-10): 산업 화면에서 종목 칸을 누르면 지도 대신 이 화면이 나온다 */
+  #stock { position:absolute; top:50px; left:0; right:0; bottom:0; display:none; flex-direction:column; padding:4px 8px 6px; gap:6px; }
+  #stock.on { display:flex; }
+  #stock .top { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  #stock .nm { font-size:15px; font-weight:700; margin-right:4px; }
+  #stock .nm small { font-size:11px; color:var(--muted); font-weight:400; margin-left:4px; }
+  #stock .card { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:3px 8px; min-width:74px; }
+  #stock .card .k { font-size:10px; color:var(--muted); }
+  #stock .card .v { font-size:13px; font-weight:700; }
+  #stock .up { color:#30cc5a; } #stock .dn { color:#f63538; }
+  #stock .grp { margin-left:auto; }
+  #pchart { flex:1; min-height:120px; }
   /* 캡처용(?shot=1): 버튼 줄 대신 흰 제목 띠(검정 글씨), 글씨 한 단계 크게 */
   #band { display:none; }
   body.shot header, body.shot .crumbs { display:none; }
@@ -49,6 +61,18 @@
 <div id="band"><span class="t" id="bandTitle"></span><span class="b" id="bandBasis"></span><span class="legend" id="bandLegend"></span></div>
 <div id="crumbs" class="crumbs"></div>
 <div id="chart"></div>
+<div id="stock">
+  <div class="top">
+    <span class="nm" id="sName"></span>
+    <div id="sCards" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    <div class="grp" id="tf">
+      <button data-v="1D" class="on">1일</button>
+      <button data-v="1M">1개월</button>
+      <button data-v="1Y">1년</button>
+    </div>
+  </div>
+  <div id="pchart"></div>
+</div>
 <script>
 // 데이터: TradingView 스캐너(공식 공개 API 아님). 1분마다 다시 불러온다.
 const COL = { "1D": "change", "1W": "Perf.W", "1M": "Perf.1M", "YTD": "Perf.YTD" };
@@ -131,10 +155,11 @@ async function load(mk) {
                             ["비엔케이", "BNK"], ["에이치엘", "HL"], ["케이씨씨", "KCC"], ["에스디", "SD"]])
         if (name.startsWith(a)) { name = b + name.slice(a.length); break; }
     }
+    const sym = x.s;
     const key = mk === "us" ? (d[1] || "").replace(/ Class [A-C]$/i, "") : d[0];
     if (seen.has(key)) continue;           // 알파벳 A/C 같은 중복 주식 제거
     seen.add(key);
-    rows.push({ t: d[0], name, desc: d[1], sec: SECTOR_KO[d[2]] || d[2] || "기타", ind: IND_KO[d[3]] || d[3] || "기타",
+    rows.push({ t: d[0], sym, name, desc: d[1], sec: SECTOR_KO[d[2]] || d[2] || "기타", ind: IND_KO[d[3]] || d[3] || "기타",
       cap: d[4] || 0, "1D": d[5], "1W": d[6], "1M": d[7], "YTD": d[8], close: d[9], cur: d[10] });
   }
   state.data[mk] = rows;
@@ -199,6 +224,7 @@ function render() {
     document.getElementById("bandBasis").textContent = `시가총액 상위 ${rows.length}종목, ${{ "1D": "1일", "1W": "1주", "1M": "1개월", "YTD": "연초 대비" }[state.pd]} 등락률`;
     document.getElementById("bandLegend").innerHTML = document.getElementById("legend").innerHTML;
   }
+  if (sel) stockCards();
   if (drawn === key) {
     // 같은 화면이면 데이터만 바꾼다. 칸 색과 크기가 애니메이션으로 이어진다
     chart.setOption({ series: [{ id: "map", data: view(rows) }] });
@@ -248,8 +274,9 @@ function view(rows) {
 function crumbs() {
   const el = document.getElementById("crumbs");
   const names = path.map(id => id.split(":").pop());
-  el.innerHTML = `<a data-i="0">전체</a>` + names.map((n, i) => ` › <a data-i="${i + 1}">${n}</a>`).join("");
-  el.querySelectorAll("a").forEach(a => a.onclick = () => { path = path.slice(0, +a.dataset.i); update(); });
+  const r = sel && selRow();
+  el.innerHTML = `<a data-i="0">전체</a>` + names.map((n, i) => ` › <a data-i="${i + 1}">${n}</a>`).join("") + (r ? ` › ${r.name}` : "");
+  el.querySelectorAll("a").forEach(a => a.onclick = () => { path = path.slice(0, +a.dataset.i); closeStock(); update(); });
 }
 
 function update() {
@@ -263,8 +290,111 @@ chart.on("click", (p) => {
   if (p.componentType !== "series" || !d || !d.sid) return;
   if (path.length === 0) path = [d.sid];
   else if (path.length === 1 && d.iid) path = [d.sid, d.iid];
+  else if (path.length === 2 && d.tk) { openStock(d.tk); return; }   // 마지막 단계: 종목 칸 → 주가 화면
   else return;
   update();
+});
+
+// ── 종목 화면 ──────────────────────────────────────────────
+// 위쪽 칸: 현재가, 1일 등락률, 시가총액, 1주, 1개월, 연초 대비(마켓맵 데이터와 같은 값, 5초마다 갱신)
+// 아래 차트: 중계 /bars(TradingView 차트, 무료라 분봉은 한국 20분, 미국 15분 지연). 1일 차트 끝은 실시간 현재가로 잇는다
+let sel = null, tf = "1D", bars = null, barsKey = "", barsAt = 0;
+const pchart = echarts.init(document.getElementById("pchart"), null, { renderer: "canvas" });
+function selRow() { return (state.data[state.mk] || []).find(r => r.t === sel); }
+function money(v, cur) {
+  if (v == null || isNaN(v)) return "-";
+  if (cur === "KRW") {
+    if (v >= 1e12) return (v / 1e12).toFixed(v >= 1e14 ? 0 : 1) + "조원";
+    return Math.round(v / 1e8).toLocaleString() + "억원";
+  }
+  if (v >= 1e12) return "$" + (v / 1e12).toFixed(2) + "T";
+  return "$" + (v / 1e9).toFixed(1) + "B";
+}
+function price(v, cur) {
+  if (v == null || isNaN(v)) return "-";
+  return cur === "KRW" ? Math.round(v).toLocaleString() + "원" : "$" + v.toFixed(2);
+}
+function stockCards() {
+  const r = selRow();
+  if (!r) return;
+  const cls = (v) => v > 0 ? "up" : v < 0 ? "dn" : "";
+  const card = (k, v, c = "") => `<div class="card"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`;
+  document.getElementById("sName").innerHTML = `${r.name}<small>${r.t}</small>`;
+  document.getElementById("sCards").innerHTML =
+    card("현재가", price(r.close, r.cur), cls(r["1D"])) + card("1일", fmt(r["1D"]), cls(r["1D"])) +
+    card("시가총액", money(r.cap, r.cur)) + card("1주", fmt(r["1W"]), cls(r["1W"])) +
+    card("1개월", fmt(r["1M"]), cls(r["1M"])) + card("연초 대비", fmt(r["YTD"]), cls(r["YTD"]));
+  drawPrice();
+  // 1일 차트는 1분마다, 나머지는 5분마다 다시 받는다
+  if (Date.now() - barsAt > (tf === "1D" ? 60e3 : 300e3)) loadBars();
+}
+async function loadBars() {
+  const r = selRow();
+  if (!r || !QUOTE_API) return;
+  const key = r.sym + "|" + tf;
+  barsAt = Date.now();
+  try {
+    const res = await fetch(`${QUOTE_API}/bars?sym=${encodeURIComponent(r.sym)}&tf=${tf}`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const j = await res.json();
+    if (key !== (selRow()?.sym + "|" + tf)) return;          // 그사이 다른 종목이나 기간으로 바뀜
+    bars = j.bars || []; barsKey = key;
+    drawPrice();
+  } catch (e) { barsAt = Date.now() - 50e3; }               // 실패하면 10초 뒤 다시
+}
+function drawPrice() {
+  const r = selRow();
+  if (!r || barsKey !== r.sym + "|" + tf || !bars) { pchart.clear(); return; }
+  let pts = bars.map(b => [b[0] * 1000, b[1]]);
+  let base;
+  if (tf === "1D") {
+    // 마지막 거래일만 남긴다(3시간 넘게 비면 다른 날)
+    let k = 0;
+    for (let i = 1; i < pts.length; i++) if (pts[i][0] - pts[i - 1][0] > 3 * 3600e3) k = i;
+    pts = pts.slice(k);
+    if (r.close && pts.length) {
+      const last = pts[pts.length - 1];
+      if (Date.now() - last[0] < 40 * 60e3) pts.push([Math.max(Date.now(), last[0] + 60e3), r.close]);
+    }
+    base = r["1D"] != null && r.close ? r.close / (1 + r["1D"] / 100) : pts[0]?.[1];   // 전일 종가
+  } else base = pts[0]?.[1];
+  const lastV = pts.length ? pts[pts.length - 1][1] : base;
+  const col = lastV >= base ? "#30cc5a" : "#f63538";
+  const kr = r.cur === "KRW";
+  pchart.setOption({
+    animation: false, grid: { left: 8, right: 64, top: 8, bottom: 22 },
+    tooltip: { trigger: "axis", formatter: (ps) => {
+      const p = ps[0]; const t = new Date(p.value[0]);
+      const ts = tf === "1Y" ? t.toLocaleDateString("ko-KR") : t.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      return `${ts}<br><b>${price(p.value[1], r.cur)}</b> (${fmt((p.value[1] / base - 1) * 100)})`;
+    } },
+    xAxis: { type: "time", axisLabel: { color: "#8b939e", fontSize: 10, hideOverlap: true }, axisLine: { lineStyle: { color: "#2a313a" } }, splitLine: { show: false } },
+    yAxis: { type: "value", scale: true, min: (v) => { const lo = Math.min(v.min, base), hi = Math.max(v.max, base); return lo - (hi - lo) * 0.05; },
+      max: (v) => { const lo = Math.min(v.min, base), hi = Math.max(v.max, base); return hi + (hi - lo) * 0.05; }, position: "right", axisLabel: { color: "#8b939e", fontSize: 10, formatter: (v) => kr ? v.toLocaleString() : v.toFixed(2) },
+      splitLine: { lineStyle: { color: "#232931" } } },
+    series: [{ type: "line", data: pts, showSymbol: false, lineStyle: { color: col, width: 1.6 },
+      areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: col + "55" }, { offset: 1, color: col + "05" }]) },
+      markLine: { symbol: "none", silent: true, data: [{ yAxis: base }], lineStyle: { color: "#8b939e", type: "dashed" },
+        label: { color: "#8b939e", fontSize: 10, formatter: tf === "1D" ? "전일 종가" : "시작" } } }]
+  }, true);
+}
+function openStock(t) {
+  sel = t; bars = null; barsKey = ""; barsAt = 0;
+  document.getElementById("chart").style.visibility = "hidden";
+  document.getElementById("stock").classList.add("on");
+  pchart.resize();
+  stockCards(); crumbs();
+}
+function closeStock() {
+  if (!sel) return;
+  sel = null;
+  document.getElementById("stock").classList.remove("on");
+  document.getElementById("chart").style.visibility = "visible";
+  chart.resize();
+}
+document.querySelectorAll("#tf button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tf button").forEach(x => x.classList.toggle("on", x === b));
+  tf = b.dataset.v; barsAt = 0; stockCards();
 });
 
 function applyRealtime(mk) {
@@ -324,7 +454,7 @@ let manual = false;
 function selectMk(v) {
   document.querySelectorAll("#mk button").forEach(x => x.classList.toggle("on", x.dataset.v === v));
   if (state.mk === v) return;
-  state.mk = v; path = []; state.data[state.mk] ? render() : refresh(state.mk);
+  state.mk = v; path = []; closeStock(); state.data[state.mk] ? render() : refresh(state.mk);
 }
 document.querySelectorAll("#mk button").forEach(b => b.onclick = () => { manual = true; selectMk(b.dataset.v); });
 document.querySelectorAll("#pd button").forEach(b => b.onclick = () => {
@@ -347,7 +477,8 @@ function layout() {
   const h = document.querySelector("header").offsetHeight;
   document.getElementById("crumbs").style.top = h + 2 + "px";
   document.getElementById("chart").style.top = h + 18 + "px";
-  chart.resize();
+  document.getElementById("stock").style.top = h + 18 + "px";
+  chart.resize(); pchart.resize();
 }
 window.addEventListener("resize", layout);
 layout();
