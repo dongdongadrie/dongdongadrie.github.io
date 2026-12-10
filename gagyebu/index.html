@@ -83,6 +83,35 @@ load().then(D => {
   let cur = months.length - 1, cat = null;
   const pie = echarts.init($("pie")), trend = echarts.init($("trend"));
 
+  // 라벨 자리를 직접 정한다(2026-12-10 사용자: 작은 조각 라벨이 겹침). 좌우로 나눠 조각 순서대로 위에서 아래로 쌓고,
+  // 줄 간격이 모자라면 아래로 밀었다가 화면 밖이면 위로 되민다. 지시선은 조각 바깥 → 꺾는 점 → 라벨 옆으로 이어 서로 엇갈리지 않게 한다
+  function layoutAll() {
+    const data = pie.getModel().getSeriesByIndex(0).getData(), H = pie.getHeight(), GAP = 36, TOP = 18, BOT = H - 18;
+    const items = [];
+    data.each(i => {
+      const L = data.getItemLayout(i), mid = (L.startAngle + L.endAngle) / 2, c = Math.cos(mid), sn = Math.sin(mid);
+      items.push({ i, side: c < 0 ? -1 : 1, ax: L.cx + c * L.r, ay: L.cy + sn * L.r, ex: L.cx + c * (L.r + 10), ey: L.cy + sn * (L.r + 10),
+        cx: L.cx, r: L.r, want: L.cy + sn * (L.r + 22) });
+    });
+    const out = {};
+    for (const side of [-1, 1]) {
+      const g = items.filter(t => t.side === side).sort((a, b) => a.want - b.want);
+      const gap = Math.min(GAP, (BOT - TOP) / Math.max(g.length, 1));   // 라벨이 많으면 간격을 줄여 화면 안에 넣는다
+      let y = -Infinity;
+      for (const t of g) { t.y = Math.max(t.want, y + gap, TOP + gap / 2); y = t.y; }
+      for (let k = g.length - 1, lim = BOT - gap / 2; k >= 0; k--) { if (g[k].y > lim) g[k].y = lim; lim = g[k].y - gap; }
+      for (const t of g) {
+        const x = t.cx + side * (t.r + 34);
+        out[t.i] = { x: x + side * 4, y: t.y, align: side < 0 ? "right" : "left", verticalAlign: "middle",
+          labelLinePoints: [[t.ax, t.ay], [t.ex, t.ey], [x, t.y]] };
+      }
+    }
+    return out;
+  }
+  function placeLabels(p) {
+    return layoutAll()[p.dataIndex];   // 달을 바꿀 때 지난 달 자리를 쓰지 않게 매번 계산(조각이 많아야 11개라 가볍다)
+  }
+
   function drawPie() {
     const x = months[cur], tot = sum(x);
     let pos = Object.entries(x.cats).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
@@ -104,10 +133,10 @@ load().then(D => {
       series: [{
         type: "pie", radius: ["34%", "54%"], center: ["50%", "56%"], startAngle: 180, clockwise: true,
         avoidLabelOverlap: true, itemStyle: { borderColor: css("--bg"), borderWidth: 1 },
-        label: { color: css("--ink"), fontSize: 12, lineHeight: 16, alignTo: "none", minMargin: 6,
+        label: { color: css("--ink"), fontSize: 12, lineHeight: 16, alignTo: "none",
           formatter: p => `${p.name}\n${p.percent < 1 ? "1% 미만" : p.percent.toFixed(p.percent < 5 ? 1 : 0) + "%"}` },
         labelLine: { length: 12, length2: 10, lineStyle: { color: css("--sub") } },
-        labelLayout: { hideOverlap: false, moveOverlap: "shiftY" },
+        labelLayout: placeLabels,
         emphasis: { scale: true, scaleSize: 6 },
         data: pos.map(([n, v], i) => ({ name: n, value: v,
           itemStyle: { color: cat ? (n === cat ? HI : GREYS[Math.min(i, 5)]) : (i === 0 ? HI : GREYS[Math.min(i - 1, 5)]) } })),
