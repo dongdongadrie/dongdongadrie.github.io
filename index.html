@@ -69,6 +69,8 @@
       <button data-v="1D" class="on">1일</button>
       <button data-v="1M">1개월</button>
       <button data-v="1Y">1년</button>
+      <button data-v="3Y">3년</button>
+      <button data-v="5Y">5년</button>
     </div>
   </div>
   <div id="pchart"></div>
@@ -365,7 +367,7 @@ function drawPrice() {
     animation: false, grid: { left: 8, right: 64, top: 8, bottom: 22 },
     tooltip: { trigger: "axis", formatter: (ps) => {
       const p = ps[0]; const t = new Date(p.value[0]);
-      const ts = tf === "1Y" ? t.toLocaleDateString("ko-KR") : t.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      const ts = /Y$/.test(tf) ? t.toLocaleDateString("ko-KR") : t.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
       return `${ts}<br><b>${price(p.value[1], r.cur)}</b> (${fmt((p.value[1] / base - 1) * 100)})`;
     } },
     xAxis: { type: "time", axisLabel: { color: "#8b939e", fontSize: 10, hideOverlap: true }, axisLine: { lineStyle: { color: "#2a313a" } }, splitLine: { show: false } },

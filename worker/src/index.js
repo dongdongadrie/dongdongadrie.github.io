@@ -108,8 +108,8 @@ async function tvBars(sym, n, res = "1", session = "extended") {
 }
 
 // GET /bars?sym=KRX:005930&tf=1D|1M|1Y  →  {"sym", "tf", "bars": [[unix초, 종가], ...]}
-// 2026-12-10 마켓맵 종목 화면용. 1D 는 5분봉(정규장), 1M 은 1시간봉, 1Y 는 일봉. 무료라 분봉은 한국 20분, 미국 15분 지연
-const BARS_TF = { "1D": ["5", 300, 60], "1M": ["60", 300, 300], "1Y": ["1D", 260, 1800] };
+// 2026-12-10 마켓맵 종목 화면용. 1D 는 5분봉(정규장), 1M 은 1시간봉, 1Y 는 일봉, 3Y·5Y 는 주봉(2026-12-10 추가). 무료라 분봉은 한국 20분, 미국 15분 지연
+const BARS_TF = { "1D": ["5", 300, 60], "1M": ["60", 300, 300], "1Y": ["1D", 260, 1800], "3Y": ["1W", 160, 3600], "5Y": ["1W", 265, 3600] };
 async function stockBars(url, origin, ctx) {
   const sym = url.searchParams.get("sym") || "";
   const tf = url.searchParams.get("tf") || "1D";
