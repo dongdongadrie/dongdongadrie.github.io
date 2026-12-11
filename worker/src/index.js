@@ -13,42 +13,54 @@ function cors(origin) {
     "Vary": "Origin",
   };
 }
+function withCors(r, origin) {
+  for (const [k, v] of Object.entries(cors(origin))) r.headers.set(k, v);
+  return r;
+}
+
+// 모든 경로 공통: 캐시에 있으면 그대로 주고, 없으면 make() 결과를 ttl 초 동안 캐시한다.
+// 같은 isolate 에서 같은 키를 동시에 받으면 make() 를 한 번만 돈다(KIS 초당 호출 한도 때문)
+const INFLIGHT = {};
+async function cached(name, ttl, origin, ctx, make) {
+  const key = new Request("https://cache.local/" + name);
+  const hit = await caches.default.match(key);
+  if (hit) return withCors(new Response(hit.body, hit), origin);
+  let data;
+  try {
+    data = await (INFLIGHT[name] ??= make().finally(() => delete INFLIGHT[name]));
+  } catch (e) {
+    return new Response("upstream " + e.message, { status: 502, headers: cors(origin) });
+  }
+  const body = JSON.stringify({ at: new Date().toISOString(), ...data });
+  const resp = new Response(body, {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttl}` },
+  });
+  ctx.waitUntil(caches.default.put(key, resp.clone()));
+  return withCors(new Response(body, resp), origin);
+}
 
 // GET /us?syms=AAPL,NVDA,...  →  {"at": "...", "d": {"AAPL": [정규장 최근가, 등락률%, 장외 최근가], ...}}
 // Robinhood 공개 시세(키 불필요, 전 거래소 통합 체결가). 한 번에 200종목씩
 async function us(url, origin, ctx) {
   const syms = (url.searchParams.get("syms") || "").split(",").filter(s => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(s)).slice(0, 600);
   if (!syms.length) return new Response("syms required", { status: 400, headers: cors(origin) });
-  const cacheKey = new Request("https://cache.local/us/" + syms.join(","));
-  const cache = caches.default;
-  const hit = await cache.match(cacheKey);
-  if (hit) {
-    const r = new Response(hit.body, hit);
-    Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-    return r;
-  }
-  const out = {};
-  for (let i = 0; i < syms.length; i += 200) {
-    const res = await fetch("https://api.robinhood.com/quotes/?symbols=" + syms.slice(i, i + 200).join(","), {
-      headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" },
-    });
-    if (!res.ok) return new Response("upstream " + res.status, { status: 502, headers: cors(origin) });
-    const j = await res.json();
-    for (const q of j.results || []) {
-      if (!q) continue;
-      const last = Number(q.last_trade_price), prev = Number(q.adjusted_previous_close || q.previous_close);
-      const ext = Number(q.last_extended_hours_trade_price || q.last_non_reg_trade_price || 0) || null;
-      if (last && prev) out[q.symbol] = [last, Math.round((last / prev - 1) * 10000) / 100, ext];
+  return cached("us/" + syms.join(","), CACHE_SEC, origin, ctx, async () => {
+    const out = {};
+    for (let i = 0; i < syms.length; i += 200) {
+      const res = await fetch("https://api.robinhood.com/quotes/?symbols=" + syms.slice(i, i + 200).join(","), {
+        headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" },
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const j = await res.json();
+      for (const q of j.results || []) {
+        if (!q) continue;
+        const last = Number(q.last_trade_price), prev = Number(q.adjusted_previous_close || q.previous_close);
+        const ext = Number(q.last_extended_hours_trade_price || q.last_non_reg_trade_price || 0) || null;
+        if (last && prev) out[q.symbol] = [last, Math.round((last / prev - 1) * 10000) / 100, ext];
+      }
     }
-  }
-  const body = JSON.stringify({ at: new Date().toISOString(), d: out });
-  const resp = new Response(body, {
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${CACHE_SEC}` },
+    return { d: out };
   });
-  ctx.waitUntil(cache.put(cacheKey, resp.clone()));
-  const r = new Response(body, resp);
-  Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-  return r;
 }
 
 // GET /fut?sym=KRX:K2I1!  →  {"sym": ..., "bars": [[unix초, 종가], ...]}  (1분봉, 최근 1500개)
@@ -116,51 +128,15 @@ async function stockBars(url, origin, ctx) {
   if (!/^(KRX|NASDAQ|NYSE|AMEX):[A-Z0-9.\-]{1,12}$/.test(sym) || !BARS_TF[tf])
     return new Response("bad sym/tf", { status: 400, headers: cors(origin) });
   const [res, n, ttl] = BARS_TF[tf];
-  const cacheKey = new Request("https://cache.local/bars/" + encodeURIComponent(sym) + "/" + tf);
-  const cache = caches.default;
-  const hit = await cache.match(cacheKey);
-  if (hit) {
-    const r = new Response(hit.body, hit);
-    Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-    return r;
-  }
-  let bars;
-  try { bars = await tvBars(sym, n, res, "regular"); } catch (e) {
-    return new Response("upstream " + e.message, { status: 502, headers: cors(origin) });
-  }
-  const body = JSON.stringify({ at: new Date().toISOString(), sym, tf, bars });
-  const resp = new Response(body, {
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttl}` },
-  });
-  ctx.waitUntil(cache.put(cacheKey, resp.clone()));
-  const r = new Response(body, resp);
-  Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-  return r;
+  return cached("bars/" + encodeURIComponent(sym) + "/" + tf, ttl, origin, ctx,
+    async () => ({ sym, tf, bars: await tvBars(sym, n, res, "regular") }));
 }
 
 async function fut(url, origin, ctx) {
   const sym = url.searchParams.get("sym") || "";
   if (!FUT_SYMS.includes(sym)) return new Response("sym not allowed", { status: 400, headers: cors(origin) });
-  const cacheKey = new Request("https://cache.local/fut/" + encodeURIComponent(sym));
-  const cache = caches.default;
-  const hit = await cache.match(cacheKey);
-  if (hit) {
-    const r = new Response(hit.body, hit);
-    Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-    return r;
-  }
-  let bars;
-  try { bars = await tvBars(sym, 1500); } catch (e) {
-    return new Response("upstream " + e.message, { status: 502, headers: cors(origin) });
-  }
-  const body = JSON.stringify({ at: new Date().toISOString(), sym, bars });
-  const resp = new Response(body, {
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${FUT_CACHE_SEC}` },
-  });
-  ctx.waitUntil(cache.put(cacheKey, resp.clone()));
-  const r = new Response(body, resp);
-  Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-  return r;
+  return cached("fut/" + encodeURIComponent(sym), FUT_CACHE_SEC, origin, ctx,
+    async () => ({ sym, bars: await tvBars(sym, 1500) }));
 }
 
 // ---- 한국투자증권 KIS Open API (2026-11-28) ----
@@ -173,7 +149,6 @@ async function kisToken(env) {
   const key = new Request("https://cache.local/kis/token");
   const hit = await caches.default.match(key);
   if (hit) { const t = (await hit.json()).t; MEM_TOKEN = { t, exp: Date.now() + 3 * 3600e3 }; return t; }
-  TOKEN_ISSUED++;
   const r = await fetch(KIS + "/oauth2/tokenP", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ grant_type: "client_credentials", appkey: env.KIS_APPKEY, appsecret: env.KIS_APPSECRET }),
@@ -184,7 +159,6 @@ async function kisToken(env) {
   MEM_TOKEN = { t: j.access_token, exp: Date.now() + 3 * 3600e3 };
   return j.access_token;
 }
-let TOKEN_ISSUED = 0;
 
 // GET /kisfut?mk=CM|F  →  {"bars": [[unix초, 종가], ...], "ref": 기준가, "live": 장중 여부, "src": "KIS"}
 // 코스피200 선물 최근월물. CM = KRX 야간장(18:00~익일 06:00, 시각은 시작일 기준 18:00~30:00 으로 온다), F = 주간장.
@@ -266,9 +240,10 @@ async function kisSession(env, mk, now) {
     }
     KIS_MEM[key] = { bars, at: now };
     // 기준가: 야간은 같은 날 주간 종가, 주간은 전일 주간 종가
+    // 못 받은 기준가(null, 휴장일 등)도 10분 동안은 다시 묻지 않는다
     let ref = null;
-    const rk = "ref" + mk + date;
-    if (KIS_MEM[rk]) ref = KIS_MEM[rk];
+    const rk = "ref" + mk + date, mr = KIS_MEM[rk];
+    if (mr && (mr.v || now - mr.at < 600e3)) ref = mr.v;
     else {
       await nap(700);
       if (night) {
@@ -282,7 +257,7 @@ async function kisSession(env, mk, now) {
           ref = Number(p.output1?.futs_prdy_clpr) || null;
         }
       }
-      if (ref) KIS_MEM[rk] = ref;
+      KIS_MEM[rk] = { v: ref, at: now };
     }
     return { code, date, live, ref, bars: bars.map(b => [b[0], b[1]]) };
   }
@@ -290,23 +265,8 @@ async function kisSession(env, mk, now) {
 }
 async function kisfut(url, env, origin, ctx) {
   const mk = url.searchParams.get("mk") === "F" ? "F" : "CM";
-  const cacheKey = new Request("https://cache.local/kisfut/" + mk);
-  const hit = await caches.default.match(cacheKey);
-  if (hit) {
-    const r = new Response(hit.body, hit);
-    Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-    return r;
-  }
-  let s;
-  try { s = await kisSession(env, mk, Date.now()); } catch (e) {
-    return new Response("upstream " + e.message, { status: 502, headers: cors(origin) });
-  }
-  const body = JSON.stringify({ at: new Date().toISOString(), src: "KIS", mk, ...s, issued: TOKEN_ISSUED });
-  const resp = new Response(body, { headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=2" } });
-  ctx.waitUntil(caches.default.put(cacheKey, resp.clone()));
-  const r = new Response(body, resp);
-  Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-  return r;
+  return cached("kisfut/" + mk, 2, origin, ctx,
+    async () => ({ src: "KIS", mk, ...(await kisSession(env, mk, Date.now())) }));
 }
 
 async function kisGet(env, path, trId, params) {
@@ -324,7 +284,8 @@ export default {
     const url = new URL(req.url);
     const origin = req.headers.get("Origin") || "";
     if (req.method === "OPTIONS") return new Response(null, { headers: cors(origin) });
-    if (origin && !ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
+    // Origin 없는 호출(curl 등)도 막는다. KIS 앱키로 도는 경로가 있어서
+    if (!ALLOWED.includes(origin)) return new Response("forbidden", { status: 403 });
     if (url.pathname === "/us") return us(url, origin, ctx);
     if (url.pathname === "/fut") return fut(url, origin, ctx);
     if (url.pathname === "/bars") return stockBars(url, origin, ctx);
@@ -335,40 +296,28 @@ export default {
     if (!codes.length) return new Response("codes required", { status: 400, headers: cors(origin) });
 
     // 캐시 키는 종목 목록 기준(Origin 과 무관)
-    const cacheKey = new Request("https://cache.local/kr/" + codes.join(","));
-    const cache = caches.default;
-    let hit = await cache.match(cacheKey);
-    if (hit) {
-      const r = new Response(hit.body, hit);
-      Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-      return r;
-    }
-
-    const out = {};
-    // 한 번에 너무 길면 두 번에 나눠 부른다
-    for (let i = 0; i < codes.length; i += 200) {
-      const q = codes.slice(i, i + 200).join(",");
-      const res = await fetch("https://polling.finance.naver.com/api/realtime?query=SERVICE_ITEM:" + q, {
-        headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://finance.naver.com/" },
-      });
-      if (!res.ok) return new Response("upstream " + res.status, { status: 502, headers: cors(origin) });
-      const j = await res.json();
-      for (const a of j.result?.areas || []) {
-        for (const x of a.datas || []) {
-          // rf: 1 상한, 2 상승, 3 보합, 4 하한, 5 하락. cr 은 부호 없이 올 때가 있어 rf 로 맞춘다
-          let cr = Number(x.cr);
-          if ((x.rf === "4" || x.rf === "5") && cr > 0) cr = -cr;
-          out[x.cd] = [x.nv, cr];
+    return cached("kr/" + codes.join(","), CACHE_SEC, origin, ctx, async () => {
+      const out = {};
+      // 한 번에 너무 길면 두 번에 나눠 부른다
+      for (let i = 0; i < codes.length; i += 200) {
+        const q = codes.slice(i, i + 200).join(",");
+        const res = await fetch("https://polling.finance.naver.com/api/realtime?query=SERVICE_ITEM:" + q, {
+          headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://finance.naver.com/" },
+        });
+        if (!res.ok) throw new Error(String(res.status));
+        const j = await res.json();
+        for (const a of j.result?.areas || []) {
+          for (const x of a.datas || []) {
+            // rf: 1 상한, 2 상승, 3 보합, 4 하한, 5 하락. cr 은 부호 없이 올 때가 있어 rf 로 맞춘다
+            let cr = Number(x.cr);
+            if ((x.rf === "4" || x.rf === "5") && cr > 0) cr = -cr;
+            out[x.cd] = [x.nv, cr];
+          }
         }
       }
-    }
-    const body = JSON.stringify({ at: new Date().toISOString(), d: out });
-    const resp = new Response(body, {
-      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${CACHE_SEC}` },
+      return { d: out };
     });
-    ctx.waitUntil(cache.put(cacheKey, resp.clone()));
-    const r = new Response(body, resp);
-    Object.entries(cors(origin)).forEach(([k, v]) => r.headers.set(k, v));
-    return r;
   },
 };
+
+export { k200Code };   // worker/test/k200.test.mjs 에서 쓴다
